@@ -37,7 +37,7 @@ NEW_YEAR_EVE_DUTY_TYPES = {
     "Niedziela": "sunday",
 }
 
-APP_VERSION = "v520_repeatable_text_duties"
+APP_VERSION = "v522_one_auto_rn_week"
 # v504: RN pozostaje obowiazkowa takze wtedy, gdy zabraknie nowych kierowcow
 # dla kolejnego bloku niedziela-piatek. Najpierw dziala zwykla rotacja, a dopiero
 # przy niepelnej obsadzie wolno ponownie uzyc kierowcy z wczesniejszego bloku
@@ -14241,6 +14241,16 @@ class DutyPlannerApp(tk.Tk):
         self.apply_target_month_changed()
         self.set_status(f"4 grudnia (Barbórka) {year}: {label}. Ustawienie obowiązuje przy planowaniu.", "Good.TLabel")
 
+    @staticmethod
+    def rn_week_allows_auto(target_day: date, existing_dates: list[date]) -> bool:
+        """One Sunday–Saturday RN week per driver/month; manual entries are retained."""
+        target_week = target_day - timedelta(days=(target_day.weekday() + 1) % 7)
+        return all(
+            worked - timedelta(days=(worked.weekday() + 1) % 7) == target_week
+            for worked in existing_dates
+            if (worked.year, worked.month) == (target_day.year, target_day.month)
+        )
+
     def planning_weekday(self, day: date) -> int:
         """25 i 26 grudnia mają służby niedzielne, inne święta sobotnie.
 
@@ -21553,6 +21563,15 @@ class DutyPlannerApp(tk.Tk):
                         return duty
                 return None
 
+            def rn_week_available(driver_id: int, duty_id: int, day_obj: date) -> bool:
+                if int(duty_id) not in rn_duty_ids:
+                    return True
+                existing_dates = [
+                    date.fromisoformat(str(entry[0])) for entry in planned_context_entries
+                    if int(entry[1]) == int(driver_id) and int(entry[2]) in rn_duty_ids
+                ]
+                return self.rn_week_allows_auto(day_obj, existing_dates)
+
             def driver_has_required_rest(
                 driver_id: int,
                 duty_id: int,
@@ -21566,6 +21585,8 @@ class DutyPlannerApp(tk.Tk):
                 if self.is_day_off_duty(duty):
                     return True
                 target_day_obj = datetime.strptime(target_date, "%Y-%m-%d").date()
+                if not rn_week_available(driver_id, duty_id, target_day_obj):
+                    return False
                 if self.christmas_work_limit_exceeded(target_day_obj, driver_work_dates.get(int(driver_id), set())):
                     return False
                 inherited_duty_id = month_boundary_duties.get(int(driver_id))
@@ -21709,6 +21730,8 @@ class DutyPlannerApp(tk.Tk):
                 if self.is_day_off_duty(duty):
                     return None
                 target_day_obj = datetime.strptime(target_date, "%Y-%m-%d").date()
+                if not rn_week_available(driver_id, duty_id, target_day_obj):
+                    return "limit jednego tygodnia RN w miesiącu dla automatu"
                 if self.christmas_work_limit_exceeded(target_day_obj, driver_work_dates.get(int(driver_id), set())):
                     return "limit jednego dnia pracy 24-26 grudnia (wyjatek: wpis reczny)"
                 start_shift_reason = direct_month_start_shift_block_reason(
@@ -22189,6 +22212,10 @@ class DutyPlannerApp(tk.Tk):
                             duty_code,
                             "kierowca ma twardy zakaz automatycznej pracy w tym dniu",
                         ))
+                    return
+                if not rn_week_available(driver_id, duty_id, target_day_obj):
+                    if is_required:
+                        unfilled_duties.append((target_date, duty_id, "RN", "limit jednego tygodnia RN dla automatu"))
                     return
                 start_shift_reason = direct_month_start_shift_block_reason(driver_id, duty_id, target_day_obj)
                 if start_shift_reason:
@@ -23096,6 +23123,8 @@ class DutyPlannerApp(tk.Tk):
                     allow_shift_mismatch: bool = False,
                 ) -> bool:
                     driver_id = int(driver_id)
+                    if any(not rn_week_available(driver_id, int(rn_duty_id), day_obj) for day_obj in block):
+                        return False
                     if driver_id not in available_drivers_all:
                         return False
                     if driver_id in no_rn_driver_ids:
@@ -23274,32 +23303,7 @@ class DutyPlannerApp(tk.Tk):
                     if len(selected) >= required_count or not excluded_driver_ids:
                         return selected
 
-                    # v504: wykorzystanie tylko jednego bloku RN w miesiacu jest
-                    # preferencja rotacyjna, nie powodem pozostawienia RN bez obsady.
-                    # Gdy zabraknie nowych osob, dopusc ponownie kierowce z
-                    # wczesniejszego bloku tego samego miesiaca. Wysoka kara w
-                    # punktacji zachowuje pierwszenstwo osob jeszcze nieuzytych.
-                    reused_eligible = eligible_ids(
-                        allow_shift_mismatch=True,
-                        allow_reused_driver=True,
-                    )
-                    remembered_ids = {int(driver_id) for driver_id in remembered}
-                    reused_scores = {
-                        driver_id: (
-                            block_driver_score(driver_id, block)[0],
-                            block_driver_score(driver_id, block)[1]
-                            + (100000 if driver_id in excluded_driver_ids and driver_id not in remembered_ids else 0),
-                            *block_driver_score(driver_id, block)[2:],
-                        )
-                        for driver_id in reused_eligible
-                    }
-                    return self.select_atomic_rn_candidates(
-                        required_count,
-                        preplan_rn_pair_groups,
-                        reused_eligible,
-                        reused_scores,
-                        remembered_ids,
-                    )
+                    return selected
 
                 def add_rn_entry_if_missing(day_obj: date, driver_id: int, index: int, required_count: int, block_note: str) -> bool:
                     day_text = day_obj.isoformat()
@@ -33226,28 +33230,6 @@ class DutyPlannerApp(tk.Tk):
                         "Drugi kierowca oznaczony jako Nie planuj RN",
                         f"Drugi kierowca {self.ui_driver_label_by_id(int(rn_pair_driver_id))} ma w kartotece zaznaczone 'Nie planuj RN'. Czy mimo to zapisać RN ręcznie?",
                     ):
-                        return "error"
-                month_start, month_end = self.month_range(plan_dt.year, plan_dt.month)
-                for checked_driver_id, checked_label in ((driver_id, "Ten kierowca"), (rn_pair_driver_id, "Drugi kierowca")):
-                    if checked_driver_id is None:
-                        continue
-                    rn_month_rows = self.rows(
-                        """
-                        SELECT p.id
-                        FROM planned_schedule p
-                        JOIN duties d ON d.id = p.duty_id
-                        WHERE p.plan_date BETWEEN ? AND ?
-                          AND p.driver_id=?
-                          AND UPPER(d.code)='RN'
-                        """,
-                        (month_start, month_end, checked_driver_id),
-                    )
-                    rn_month_count = sum(1 for row in rn_month_rows if int(row["id"]) not in active_edit_ids)
-                    if rn_month_count >= 6:
-                        messagebox.showerror(
-                            "Limit RN w miesiącu",
-                            f"{checked_label}: {self.ui_driver_label_by_id(int(checked_driver_id))} ma już 6 służb RN w tym miesiącu. RN można planować maksymalnie 6 razy w miesiącu dla jednego kierowcy.",
-                        )
                         return "error"
             else:
                 duplicate_other = False
