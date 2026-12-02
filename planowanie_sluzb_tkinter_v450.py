@@ -37,7 +37,7 @@ NEW_YEAR_EVE_DUTY_TYPES = {
     "Niedziela": "sunday",
 }
 
-APP_VERSION = "v522_one_auto_rn_week"
+APP_VERSION = "v523_rn_before_services"
 # v504: RN pozostaje obowiazkowa takze wtedy, gdy zabraknie nowych kierowcow
 # dla kolejnego bloku niedziela-piatek. Najpierw dziala zwykla rotacja, a dopiero
 # przy niepelnej obsadzie wolno ponownie uzyc kierowcy z wczesniejszego bloku
@@ -23435,6 +23435,8 @@ class DutyPlannerApp(tk.Tk):
             # planowany pierwszy, ale jego punktacja nie zabierze obu osob,
             # ktore musza pozniej przejsc caly blok RN niedziela-piatek.
             preplan_month_rn_before_services(reserve_only=True)
+            preplan_month_rn_before_services()
+            rn_preplanned = True
 
             for order_index, target_day in enumerate(planning_day_numbers, start=1):
                 auto_plan_pulse(f"dzień {target_day}/{month_days}")
@@ -30755,6 +30757,21 @@ class DutyPlannerApp(tk.Tk):
                     "Nie wygenerowano żadnego wpisu. Sprawdź wykluczenia służb, wykluczenia kierowców oraz ustawienia dni planowania służb.",
                 )
                 return
+
+            rn_counts_before_save = defaultdict(int)
+            for context_entry in planned_context_entries:
+                if int(context_entry[2]) in rn_duty_ids:
+                    rn_counts_before_save[str(context_entry[0])] += 1
+            missing_rn_dates = [
+                day.isoformat() for day in (date(year, month, day_no) for day_no in range(1, month_days + 1))
+                if rn_counts_before_save[day.isoformat()] < required_rn_count_for_planning(day)
+            ]
+            if missing_rn_dates:
+                raise ValueError(
+                    "Nie zapisano grafiku: RN muszą mieć pełną obsadę. Braki: "
+                    + ", ".join(missing_rn_dates)
+                    + ". Sprawdź dostępność i ręczne przydziały RN. Dotychczasowy grafik zachowano."
+                )
 
             cur = self.conn.cursor()
             backup_id, backup_count = preplan_backup_id, preplan_backup_count
