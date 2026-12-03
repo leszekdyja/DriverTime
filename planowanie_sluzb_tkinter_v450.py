@@ -37,7 +37,7 @@ NEW_YEAR_EVE_DUTY_TYPES = {
     "Niedziela": "sunday",
 }
 
-APP_VERSION = "v523_rn_before_services"
+APP_VERSION = "v524_full_weekend_at_uw"
 # v504: RN pozostaje obowiazkowa takze wtedy, gdy zabraknie nowych kierowcow
 # dla kolejnego bloku niedziela-piatek. Najpierw dziala zwykla rotacja, a dopiero
 # przy niepelnej obsadzie wolno ponownie uzyc kierowcy z wczesniejszego bloku
@@ -14251,6 +14251,18 @@ class DutyPlannerApp(tk.Tk):
             if (worked.year, worked.month) == (target_day.year, target_day.month)
         )
 
+    def vacation_adjacent_nonworking_days(self, vacation_day: date) -> set[date]:
+        """Protect the entire contiguous weekend/holiday touching calendar-workday leave."""
+        if not self.is_calendar_workday_for_norm(vacation_day):
+            return set()
+        protected = set()
+        for direction in (-1, 1):
+            adjacent = vacation_day + timedelta(days=direction)
+            while not self.is_calendar_workday_for_norm(adjacent):
+                protected.add(adjacent)
+                adjacent += timedelta(days=direction)
+        return protected
+
     def planning_weekday(self, day: date) -> int:
         """25 i 26 grudnia mają służby niedzielne, inne święta sobotnie.
 
@@ -22213,6 +22225,12 @@ class DutyPlannerApp(tk.Tk):
                             "kierowca ma twardy zakaz automatycznej pracy w tym dniu",
                         ))
                     return
+                if (duty_for_duplicate_check is not None
+                        and not self.is_day_off_duty(duty_for_duplicate_check)
+                        and is_driver_blocked_by_vacation_for_auto_work(driver_id, target_day_obj)):
+                    if is_required:
+                        unfilled_duties.append((target_date, duty_id, str(duty_for_duplicate_check["code"]), "weekend chroniony urlopem"))
+                    return
                 if not rn_week_available(driver_id, duty_id, target_day_obj):
                     if is_required:
                         unfilled_duties.append((target_date, duty_id, "RN", "limit jednego tygodnia RN dla automatu"))
@@ -22927,24 +22945,18 @@ class DutyPlannerApp(tk.Tk):
                     vacation_day = datetime.strptime(str(row["plan_date"]), "%Y-%m-%d").date()
                 except Exception:
                     continue
-                if self.is_planning_workday(vacation_day):
+                if self.is_calendar_workday_for_norm(vacation_day):
                     driver_vacation_dates[vacation_driver_id].add(vacation_day)
 
             def rebuild_vacation_weekend_protection() -> None:
                 vacation_protected_weekend_dates.clear()
                 for vacation_driver_id, vacation_days in driver_vacation_dates.items():
-                    ordered_days = sorted(day_obj for day_obj in vacation_days if self.is_planning_workday(day_obj))
+                    ordered_days = sorted(day_obj for day_obj in vacation_days if self.is_calendar_workday_for_norm(day_obj))
                     if not ordered_days:
                         continue
                     protected = vacation_protected_weekend_dates[vacation_driver_id]
                     for vacation_day in ordered_days:
-                        before = vacation_day - timedelta(days=1)
-                        after = vacation_day + timedelta(days=1)
-                        # Dzień przed/po urlopie blokujemy tylko wtedy, gdy wypada w weekend.
-                        if self.is_planning_weekend_or_holiday(before):
-                            protected.add(before)
-                        if self.is_planning_weekend_or_holiday(after):
-                            protected.add(after)
+                        protected.update(self.vacation_adjacent_nonworking_days(vacation_day))
                     for previous_day, next_day in zip(ordered_days, ordered_days[1:]):
                         gap_len = (next_day - previous_day).days
                         if gap_len <= 1:
